@@ -1,0 +1,24 @@
+{
+  "name": "@profullstack/svg-agent-cli",
+  "version": "0.1.0",
+  "description": "Describe an animation, get a self-contained looping animated SVG: the svg.agent command line, terminal dashboard and MCP bridge.",
+  "type": "module",
+  "license": "MIT",
+  "homepage": "https://svg.agent.pit.world/docs#cli",
+  "bin": {
+    "svg-agent": "bin/svg-agent.js"
+  },
+  "files": [
+    "bin",
+    "lib"
+  ],
+  "engines": {
+    "node": ">=22.6"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "@profullstack/hqtui": "0.13.0",
+    "commander": "14.0.3",
+    "zod": "4.6.7"
+  }
+}

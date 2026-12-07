@@ -1,0 +1,32 @@
+{
+  "name": "feature.agent",
+  "version": "0.1.2",
+  "private": true,
+  "description": "Describe a feature, get it running on any website. An AI widget for web extensions that builds features, hosts them on c0mpute, and runs them inside the page with your own session. No iframes.",
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "start": "node src/server.js",
+    "dev": "node --watch src/server.js",
+    "test": "node --test test/*.test.js",
+    "build:extension": "node scripts/build-extension.mjs",
+    "test:e2e": "node scripts/build-extension.mjs --api http://127.0.0.1:18787 && node test/e2e/browser.mjs"
+  },
+  "dependencies": {
+    "@hono/node-server": "2.1.11",
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "@profullstack/ai-providers": "0.3.3",
+    "@profullstack/coinpay-onboard": "0.5.1",
+    "@profullstack/footer": "0.7.4",
+    "@profullstack/stack": "0.6.2",
+    "@profullstack/throttle": "0.5.2",
+    "hono": "4.13.23",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "puppeteer-core": "25.16.0"
+  }
+}

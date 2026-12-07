@@ -1,0 +1,8 @@
+node_modules
+cli/node_modules
+dist
+data
+.git
+.claude
+.tmp-*
+test
