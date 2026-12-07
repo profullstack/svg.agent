@@ -4,7 +4,7 @@ import { NAME } from './version.js';
 
 open();
 const { app } = await import('./app.js');
-const { recoverJobs } = await import('./features.js');
+const { recoverJobs } = await import('./svg.js');
 recoverJobs();
 
 const port = Number(process.env.PORT || 8080);

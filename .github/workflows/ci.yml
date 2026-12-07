@@ -17,5 +17,3 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: npm ci --prefix cli
       - run: pnpm test
-      - run: node scripts/build-extension.mjs --api http://127.0.0.1:18787
-      - run: CHROME_PATH=$(which google-chrome) node test/e2e/browser.mjs

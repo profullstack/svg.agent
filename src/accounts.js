@@ -1,38 +1,43 @@
 /**
- * Accounts, keys, plans and the daily allowance.
+ * Accounts, keys and money.
  *
- * No card, ever: the first build makes an anonymous account whose 30-day trial
- * starts then. After the trial the free plan keeps a small daily allowance and
- * every feature already built keeps running. Pro is bought with crypto through
- * CoinPay for a fixed number of days (no subscription, nothing renews itself).
+ * Pay as you go. An account has a balance in US cents. A few generations are
+ * free to start; after that each generation or AI edit takes its price from the
+ * balance, and only when it worked (the price is held when the job starts and
+ * given back if the job fails). Editing by hand, hosting and downloads are free.
+ * The balance is topped up with crypto through a CoinPay checkout: no card, no
+ * subscription, nothing renews.
  *
- * Keys (fa_...) are stored hashed. Sign in with CoinPay binds an account to a
- * CoinPay `sub` (never the email, which CoinPay does not verify).
+ * Keys (sv_...) are stored hashed. Sign in with CoinPay (OAuth 2.1) binds an
+ * account to a CoinPay `sub`, never the email, which CoinPay does not verify.
+ * Topping up needs a signed-in account, so money is never tied to a key alone.
  */
 import { randomBytes } from 'node:crypto';
 import { CoinPay, readWebhook, verifyWebhook } from '@profullstack/coinpay-onboard';
 import { all, one, run, tx } from './db.js';
-import { DAY, FaError, newId, now, sha, str, today } from './util.js';
+import { AppError, DAY, newId, now, sha, str, usd } from './util.js';
 import { SITE } from './version.js';
 
 const num = (name, d) => Number(process.env[name] || d);
-export const TRIAL_DAYS = () => num('TRIAL_DAYS', 30);
 export const SIGNUPS_PER_IP_PER_DAY = () => num('SIGNUPS_PER_IP_PER_DAY', 5);
 
-/** Per UTC day. `builds` are features built or changed; `ai` are fa.ai() calls made by running features. */
-export const LIMITS = () => ({
-  trial: { builds: num('TRIAL_BUILDS_PER_DAY', 25), ai: num('TRIAL_AI_PER_DAY', 200) },
-  free: { builds: num('FREE_BUILDS_PER_DAY', 3), ai: num('FREE_AI_PER_DAY', 25) },
-  pro: { builds: num('PRO_BUILDS_PER_DAY', 100), ai: num('PRO_AI_PER_DAY', 2000) },
+/** Cents. `generate` is a new animation from a description, `refine` a change to one by description. */
+export const PRICES = () => ({
+  generate_cents: num('PRICE_GENERATE_CENTS', 10),
+  refine_cents: num('PRICE_REFINE_CENTS', 5),
+  free_generations: num('FREE_GENERATIONS', 5),
 });
 
-/** Pro is bought in days. Buying again adds to the end. */
-export const PLANS = [
-  { id: 'month', label: 'Pro, 30 days', cents: 900, days: 30, blurb: '100 features a day' },
-  { id: 'year', label: 'Pro, 365 days', cents: 7900, days: 365, blurb: '100 features a day, about 27% off' },
+export const TOPUPS = [
+  { cents: 500, label: '$5' },
+  { cents: 1000, label: '$10' },
+  { cents: 2500, label: '$25' },
+  { cents: 5000, label: '$50' },
 ];
+const MIN_TOPUP = 300;
+const MAX_TOPUP = 50_000;
 
-const newKey = () => `fa_${randomBytes(24).toString('base64url')}`;
+const newKey = () => `sv_${randomBytes(24).toString('base64url')}`;
 
 export function mintKey(accountId, label) {
   const key = newKey();
@@ -40,21 +45,12 @@ export function mintKey(accountId, label) {
   return key;
 }
 
-export const planOf = (a, t = now()) => (a.pro_until > t ? 'pro' : a.trial_until > t ? 'trial' : 'free');
-
 /** What a caller may know about an account. */
-export function view(a) {
-  const t = now();
-  const plan = planOf(a, t);
-  return {
-    id: a.id, name: a.name, plan, coinpay: !!a.coinpay_sub, created_at: a.created_at,
-    trial_until: a.trial_until, trial_days_left: Math.max(0, Math.ceil((a.trial_until - t) / DAY)),
-    pro_until: a.pro_until || null, pro_days_left: Math.max(0, Math.ceil((a.pro_until - t) / DAY)),
-  };
-}
+export const view = (a) => ({ id: a.id, name: a.name, coinpay: !!a.coinpay_sub, created_at: a.created_at });
+export const balance = (a) => ({ cents: a.balance_cents, usd: (a.balance_cents / 100).toFixed(2), free_left: a.free_left });
 
 export function accountForKey(key) {
-  if (!key || !String(key).startsWith('fa_')) return null;
+  if (!key || !String(key).startsWith('sv_')) return null;
   const k = one('SELECT account_id FROM account_keys WHERE key_hash=?', sha(key));
   if (!k) return null;
   const t = now();
@@ -68,23 +64,25 @@ export const getAccount = (id) => one('SELECT * FROM accounts WHERE id=?', id);
 function createAccount({ name, sub = null, ip = '' }) {
   const id = newId(12);
   const t = now();
-  run('INSERT INTO accounts (id, name, coinpay_sub, signup_ip, created_at, seen_at, trial_until) VALUES (?,?,?,?,?,?,?)',
-    id, name, sub, ip, t, t, t + TRIAL_DAYS() * DAY);
+  run('INSERT INTO accounts (id, name, coinpay_sub, signup_ip, created_at, seen_at, free_left) VALUES (?,?,?,?,?,?,?)',
+    id, name, sub, ip, t, t, PRICES().free_generations);
   return id;
 }
 
-/** An anonymous account with the full trial: no email, no card. A few per address per day. */
+/** An anonymous account with the free generations: no email, no card. A few per address per day. */
 export function signup({ ip, name, label }) {
   const n = one('SELECT count(*) AS n FROM accounts WHERE signup_ip=? AND created_at > ?', ip, now() - DAY).n;
-  if (n >= SIGNUPS_PER_IP_PER_DAY()) throw new FaError('too many new accounts from this address today; sign in with CoinPay instead', 429);
-  const id = createAccount({ name: str(name, 60) || 'Builder', ip });
-  return { account: view(getAccount(id)), key: mintKey(id, str(label, 80) || 'first key') };
+  if (n >= SIGNUPS_PER_IP_PER_DAY()) throw new AppError('too many new accounts from this address today; sign in with CoinPay instead', 429);
+  const id = createAccount({ name: str(name, 60) || 'Animator', ip });
+  const a = getAccount(id);
+  return { account: view(a), balance: balance(a), key: mintKey(id, str(label, 80) || 'first key') };
 }
 
 /** Find or create the account for a CoinPay subject; link an existing anonymous account when asked. */
 export function accountForSub(sub, name, linkAccountId, ip = '') {
   return tx(() => {
     let a = one('SELECT id FROM accounts WHERE coinpay_sub=?', sub);
+    if (a && linkAccountId && linkAccountId !== a.id) foldInto(linkAccountId, a.id);
     if (!a && linkAccountId) {
       const r = run('UPDATE accounts SET coinpay_sub=?, name=? WHERE id=? AND coinpay_sub IS NULL', sub, name, linkAccountId);
       if (r.changes) a = { id: linkAccountId };
@@ -94,67 +92,78 @@ export function accountForSub(sub, name, linkAccountId, ip = '') {
   });
 }
 
+/** Inside a transaction: move an anonymous account's work into another account. Its free generations are not added. */
+function foldInto(fromId, toId) {
+  const from = getAccount(fromId);
+  if (!from || from.coinpay_sub || !getAccount(toId)) return false;
+  run('UPDATE animations SET account_id=? WHERE account_id=?', toId, fromId);
+  run('UPDATE jobs SET account_id=? WHERE account_id=?', toId, fromId);
+  run('UPDATE ledger SET account_id=? WHERE account_id=?', toId, fromId);
+  run('UPDATE payments SET account_id=? WHERE account_id=?', toId, fromId);
+  run('UPDATE accounts SET balance_cents=balance_cents+? WHERE id=?', from.balance_cents, toId);
+  run('DELETE FROM account_keys WHERE account_id=?', fromId);
+  run('DELETE FROM accounts WHERE id=?', fromId);
+  return true;
+}
+
 /**
- * Fold an anonymous account into another one (a device that built things before
+ * Fold an anonymous account into another one (a device that made things before
  * its owner signed in). Only anonymous accounts fold: a signed-in one is never emptied.
  */
 export function mergeInto(fromId, toId) {
   if (!fromId || fromId === toId) return false;
-  const from = getAccount(fromId);
-  if (!from || from.coinpay_sub || !getAccount(toId)) return false;
-  tx(() => {
-    run('UPDATE features SET account_id=? WHERE account_id=?', toId, fromId);
-    run("UPDATE OR IGNORE kv SET owner=? WHERE scope='store' AND owner=?", toId, fromId);
-    run("DELETE FROM kv WHERE scope='store' AND owner=?", fromId);
-    run('UPDATE accounts SET pro_until=max(pro_until, ?) WHERE id=?', from.pro_until, toId);
-    run('DELETE FROM account_keys WHERE account_id=?', fromId);
-    run('DELETE FROM usage WHERE account_id=?', fromId);
-    run('DELETE FROM accounts WHERE id=?', fromId);
-  });
-  return true;
+  return tx(() => foldInto(fromId, toId));
 }
 
 export const listKeys = (accountId) => all('SELECT substr(key_hash, 1, 10) AS id, label, created_at, last_used FROM account_keys WHERE account_id=? ORDER BY created_at DESC', accountId);
 export function revokeKey(accountId, id) {
   const r = run('DELETE FROM account_keys WHERE account_id=? AND substr(key_hash, 1, 10)=?', accountId, str(id, 20));
-  if (!r.changes) throw new FaError('no such key', 404);
+  if (!r.changes) throw new AppError('no such key', 404);
   return { revoked: id };
 }
 
-/* -------------------------------------------------------- allowance -- */
+/* ------------------------------------------------------------ charging -- */
 
-export function usedToday(accountId) {
-  const rows = all('SELECT kind, n FROM usage WHERE account_id=? AND day=?', accountId, today());
-  return Object.fromEntries(rows.map((r) => [r.kind, r.n]));
+const NOUN = { generate: 'a new animation', refine: 'an AI edit' };
+
+/**
+ * Hold the price of one generation or AI edit. A free generation is used first
+ * (for either kind). Returns the hold, to give back with refund() if the job fails.
+ */
+export function charge(accountId, kind, ref = '') {
+  const P = PRICES();
+  const cents = kind === 'refine' ? P.refine_cents : P.generate_cents;
+  return tx(() => {
+    const a = getAccount(accountId);
+    if (!a) throw new AppError('no such account', 401);
+    if (a.free_left > 0) {
+      run('UPDATE accounts SET free_left=free_left-1 WHERE id=?', accountId);
+      run('INSERT INTO ledger (account_id, kind, cents, ref, at) VALUES (?,?,?,?,?)', accountId, 'free', 0, `${kind} ${ref}`.trim(), now());
+      return { free: 1, cents: 0, kind };
+    }
+    if (a.balance_cents < cents) {
+      const how = a.coinpay_sub
+        ? `Top up at ${SITE}app#topup (crypto through CoinPay, from ${TOPUPS[0].label}, no card), or run: svg-agent topup`
+        : `Sign in with CoinPay at ${SITE}signin (CLI: svg-agent login), then top up from ${TOPUPS[0].label}. No card.`;
+      throw new AppError(`${NOUN[kind]} costs ${usd(cents)} and your balance is ${usd(a.balance_cents)}. ${how}`, 402);
+    }
+    run('UPDATE accounts SET balance_cents=balance_cents-? WHERE id=?', cents, accountId);
+    run('INSERT INTO ledger (account_id, kind, cents, ref, at) VALUES (?,?,?,?,?)', accountId, kind, -cents, ref, now());
+    return { free: 0, cents, kind };
+  });
 }
 
-/** Plan, limits and what is left today. */
-export function quota(a) {
-  const plan = planOf(a);
-  const limits = LIMITS()[plan];
-  const used = { builds: 0, ai: 0, ...usedToday(a.id) };
-  return {
-    plan, limits, used,
-    left: { builds: Math.max(0, limits.builds - used.builds), ai: Math.max(0, limits.ai - used.ai) },
-    resets_at: `${today()}T24:00:00Z`,
-  };
+/** Give a hold back (the job failed, so nothing is owed). */
+export function refund(accountId, hold, ref = '') {
+  if (!hold) return;
+  tx(() => {
+    if (hold.free) run('UPDATE accounts SET free_left=free_left+1 WHERE id=?', accountId);
+    else run('UPDATE accounts SET balance_cents=balance_cents+? WHERE id=?', hold.cents, accountId);
+    run('INSERT INTO ledger (account_id, kind, cents, ref, at) VALUES (?,?,?,?,?)', accountId, 'refund', hold.free ? 0 : hold.cents, ref, now());
+  });
 }
 
-const WHAT = { builds: 'features', ai: 'AI calls from your features' };
-
-/** Refuse with a clear way forward when today's allowance for `kind` is used up. */
-export function check(a, kind) {
-  const q = quota(a);
-  if (q.left[kind] > 0) return q;
-  const more = q.plan === 'pro'
-    ? 'It resets at midnight UTC.'
-    : `It resets at midnight UTC. Pro gives ${LIMITS().pro[kind]} a day from $${(PLANS[0].cents / 100).toFixed(0)}, paid with crypto, no card: ${SITE}pricing`;
-  throw new FaError(`you have used today's ${q.limits[kind]} ${WHAT[kind]} on the ${q.plan} plan. ${more}`, 402);
-}
-
-export function count(accountId, kind, n = 1) {
-  run('INSERT INTO usage (account_id, day, kind, n) VALUES (?,?,?,?) ON CONFLICT (account_id, day, kind) DO UPDATE SET n = n + excluded.n', accountId, today(), kind, n);
-}
+export const ledger = (accountId, limit = 100) => all('SELECT kind, cents, ref, at FROM ledger WHERE account_id=? ORDER BY id DESC LIMIT ?', accountId, Math.min(500, Math.max(1, Number(limit) || 100)));
 
 /* ------------------------------------------------------------ CoinPay -- */
 
@@ -168,34 +177,35 @@ const coinpay = () => cpStub || new CoinPay({
 });
 const sessionPaid = (s) => !!s && (!!s.paidAt || /^(paid|complete|completed|succeeded|confirmed)$/i.test(String(s.status || '')));
 
-export async function startCheckout(accountId, planId) {
-  if (!cpStub && !coinpayReady()) throw new FaError('buying Pro is not switched on yet; the free plan keeps working', 503);
-  const plan = PLANS.find((p) => p.id === planId);
-  if (!plan) throw new FaError(`pick a plan: ${PLANS.map((p) => p.id).join(', ')}`);
+export async function startTopup(account, cents) {
+  if (!account.coinpay_sub) throw new AppError(`sign in with CoinPay before topping up, so the balance belongs to you and not to one key: ${SITE}signin (CLI: svg-agent login)`, 403);
+  if (!cpStub && !coinpayReady()) throw new AppError('top-ups are not switched on yet; the free generations keep working', 503);
+  const amount = Math.round(Number(cents));
+  if (!Number.isFinite(amount) || amount < MIN_TOPUP || amount > MAX_TOPUP) throw new AppError(`pick an amount between ${usd(MIN_TOPUP)} and ${usd(MAX_TOPUP)} (in cents), for example ${TOPUPS.map((t) => t.cents).join(', ')}`);
   const session = await coinpay().createCheckoutSession({
-    amount: plan.cents / 100,
-    description: `feature.agent: ${plan.label}`,
-    customerEmail: `account-${accountId.slice(0, 8)}@users.${new URL(SITE).host}`,
-    accountId,
+    amount: amount / 100,
+    description: `svg.agent balance: ${usd(amount)}`,
+    customerEmail: `account-${account.id.slice(0, 8)}@users.${new URL(SITE).host}`,
+    accountId: account.id,
     property: new URL(SITE).host,
-    metadata: { account_id: accountId, kind: 'pro', plan: plan.id, days: plan.days },
+    metadata: { account_id: account.id, kind: 'topup', cents: amount },
     successUrl: `${SITE}pay/return?session={CHECKOUT_SESSION_ID}`,
-    cancelUrl: `${SITE}pricing`,
+    cancelUrl: `${SITE}app#topup`,
   });
-  run('INSERT INTO payments (session_id, account_id, plan, cents, days, created_at) VALUES (?,?,?,?,?,?)', session.id, accountId, plan.id, plan.cents, plan.days, now());
-  return { url: session.url, checkout_session_id: session.id, plan };
+  run('INSERT INTO payments (session_id, account_id, cents, created_at) VALUES (?,?,?,?)', session.id, account.id, amount, now());
+  return { url: session.url, checkout_session_id: session.id, cents: amount };
 }
 
 export const paymentBySession = (id) => one('SELECT * FROM payments WHERE session_id=?', id);
 
-/** Add the paid days once (webhook, return page and manual checks all land here). */
+/** Add a paid top-up to the balance once (webhook, return page and manual checks all land here). */
 export function creditPayment(sessionId) {
   return tx(() => {
     const p = paymentBySession(sessionId);
     if (!p || p.status === 'paid') return false;
     const t = now();
-    const a = getAccount(p.account_id);
-    run('UPDATE accounts SET pro_until=? WHERE id=?', Math.max(t, a?.pro_until || 0) + p.days * DAY, p.account_id);
+    run('UPDATE accounts SET balance_cents=balance_cents+? WHERE id=?', p.cents, p.account_id);
+    run('INSERT INTO ledger (account_id, kind, cents, ref, at) VALUES (?,?,?,?,?)', p.account_id, 'topup', p.cents, sessionId, t);
     run("UPDATE payments SET status='paid', paid_at=? WHERE session_id=?", t, sessionId);
     return true;
   });
@@ -213,12 +223,12 @@ export async function settleIfPaid(sessionId) {
 
 export function handleWebhook(raw, signature) {
   const secret = process.env.COINPAY_WEBHOOK_SECRET;
-  if (!secret || !verifyWebhook(raw, signature, secret)) throw new FaError('bad signature', 401);
+  if (!secret || !verifyWebhook(raw, signature, secret)) throw new AppError('bad signature', 401);
   let payload;
   try {
     payload = JSON.parse(raw);
   } catch {
-    throw new FaError('bad json');
+    throw new AppError('bad json');
   }
   const ev = readWebhook(payload);
   if (ev.paid && ev.checkoutSessionId && paymentBySession(ev.checkoutSessionId)) {

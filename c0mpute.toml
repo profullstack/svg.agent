@@ -1,7 +1,7 @@
 # `git push c0 main` stores this repo on c0mpute git and deploys it as a c0mpute app.
 # Same settings as deploy/deploy.sh. Secrets are set by app NAME on the machine you deploy from.
 [app]
-name = "feature-agent"
+name = "svg-agent"
 port = 8080
 health = "/health"
 state = "/data"
@@ -12,4 +12,4 @@ replicas = 3
 
 [app.env]
 NODE_ENV = "production"
-SITE_URL = "https://feature.agent.pit.world/"
+SITE_URL = "https://svg.agent.pit.world/"
