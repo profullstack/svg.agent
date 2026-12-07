@@ -1,1 +1,1 @@
-{"name":"feature.agent","short_name":"feature.agent","description":"Add features to any website by describing them.","start_url":"/app","display":"standalone","background_color":"#0b0f14","theme_color":"#0b0f14","icons":[{"src":"/static/icon.svg","sizes":"any","type":"image/svg+xml","purpose":"any"}]}
+{"name":"svg.agent","short_name":"svg.agent","description":"Animated SVGs from a sentence.","start_url":"/app","display":"standalone","background_color":"#0b0f14","theme_color":"#0b0f14","icons":[{"src":"/static/icon.svg","sizes":"any","type":"image/svg+xml","purpose":"any"}]}

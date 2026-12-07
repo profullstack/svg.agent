@@ -2,11 +2,11 @@
  * The model layer: @profullstack/ai-providers, c0mpute first (house rule),
  * OpenAI / Anthropic alternating as the fallback when their keys are set.
  *
- * A person is waiting on a build, so c0mpute gets a short budget before the
- * fallback takes over. c0mpute still answers slower than its gateway holds a
- * request (~15 s), so every model call runs inside a job the client polls.
- * A fresh router per call: a shared one parks c0mpute after one dropped job,
- * which would push everything that follows onto the paid fallback.
+ * A whole SVG is a long answer for a peer node, so c0mpute gets a longer budget
+ * here than in a chat, and every model call runs inside a job the client polls
+ * (the c0mpute gateway holds a request for about 15 s). A fresh router per call:
+ * a shared one parks c0mpute after one dropped job, which would push everything
+ * that follows onto the paid fallback.
  */
 import { createAiProviders } from '@profullstack/ai-providers';
 
@@ -14,8 +14,8 @@ const build = () => createAiProviders({
   env: {
     ...process.env,
     C0MPUTE_MODELS: process.env.C0MPUTE_MODELS || 'eriktonon/qwen3.8-uncensored:9b,qwen3:4b,qwen2.5:7b',
-    C0MPUTE_TIMEOUT_MS: process.env.C0MPUTE_TIMEOUT_MS || '90000',
-    C0MPUTE_STALL_MS: process.env.C0MPUTE_STALL_MS || '40000',
+    C0MPUTE_TIMEOUT_MS: process.env.C0MPUTE_TIMEOUT_MS || '150000',
+    C0MPUTE_STALL_MS: process.env.C0MPUTE_STALL_MS || '45000',
   },
 });
 
@@ -32,8 +32,8 @@ export function stripThink(text) {
   return s.trim();
 }
 
-/** One model call. Returns {text, provider, model}; the provider is recorded with what it wrote. */
-export async function generate({ system, user, maxTokens = 1200, temperature = 0.3, attempts = 2 }) {
+/** One model call. Returns {text, provider, model}; the provider is recorded with what it drew. */
+export async function generate({ system, user, maxTokens = 4500, temperature = 0.6, attempts = 2 }) {
   let last;
   for (let i = 1; i <= attempts; i++) {
     try {
