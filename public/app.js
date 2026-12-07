@@ -84,7 +84,7 @@ async function drawLibrary() {
 
 /* ------------------------------------------------------------ editor -- */
 
-const HILITE = '[data-sel]{outline:2px dashed #ffb347;outline-offset:3px}svg{display:block;width:100%;height:auto;max-height:70vh}.paused *{animation-play-state:paused!important}';
+const HILITE = '#wrap{width:100%}[data-sel]{outline:2px dashed #ffb347;outline-offset:3px}svg{display:block;width:100%;height:auto;max-height:70vh}.paused *{animation-play-state:paused!important}';
 
 function show(a) {
   cur = a;
